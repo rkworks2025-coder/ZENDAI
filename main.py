@@ -21,6 +21,9 @@ from webdriver_manager.chrome import ChromeDriverManager
 DEFAULT_LOGIN_URL = "https://dailycheck.tc-extsys.jp/tcrappsweb/web/login/tawLogin.html"
 ROUTINE_STATION_URL = "https://dailycheck.tc-extsys.jp/tcrappsweb/web/routineStation.html"
 CANCEL_MAX_LOOP = 130
+# ★全件取消の途中でTMAが502等のエラー画面を返した時の再開設定(2026-12-10)
+CANCEL_RESUME_MAX = 3         # 予約履歴を開き直して続きから再開する最大回数
+CANCEL_RESUME_WAIT = 10       # 再開前の待機(秒)
 # 一括予約で一時的な失敗が起きた場合の最大試行回数（初回を含む）
 RESERVE_MAX_ATTEMPTS = 3
 # ★サーバー遅延対策(2026-10-26)
@@ -468,18 +471,25 @@ def reserve_vehicle(driver, station, plate, reservation_time):
 # ==========================================
 # 全件予約取消処理
 # ==========================================
-def cancel_all_reservations(driver):
-    print("\n--- [処理開始] 全件予約取消 ---")
-    count = 0
-
-    # 最初の1回だけ、実際の「予約履歴」リンクをクリックして遷移する（直接URLアクセスはしない）。
-    # このリンクは<main>の外（ヘッダーのハンバーガーメニュー内）にあり、メニュー未展開時は
-    # 画面上非表示のため、通常クリックではなくJS経由でクリックする。
+def open_reserve_history(driver):
+    """「予約履歴」リンクをクリックして予約一覧を開く（直接URLアクセスはしない）。
+    このリンクは<main>の外（ヘッダーのハンバーガーメニュー内）にあり、メニュー未展開時は
+    画面上非表示のため、通常クリックではなくJS経由でクリックする。"""
     reserve_link = WebDriverWait(driver, 15).until(
         EC.presence_of_element_located((By.XPATH, "//a[contains(@class,'nav-link') and contains(@href,'reserveHistory')]"))
     )
     driver.execute_script("arguments[0].click();", reserve_link)
     WebDriverWait(driver, 15).until(EC.presence_of_element_located((By.ID, "reserveList")))
+
+def cancel_all_reservations(driver, password=None):
+    print("\n--- [処理開始] 全件予約取消 ---")
+    count = 0
+    resumes = 0  # ★エラー画面から再開した回数
+
+    # 最初の1回だけ、実際の「予約履歴」リンクをクリックして遷移する（直接URLアクセスはしない）。
+    # このリンクは<main>の外（ヘッダーのハンバーガーメニュー内）にあり、メニュー未展開時は
+    # 画面上非表示のため、通常クリックではなくJS経由でクリックする。
+    open_reserve_history(driver)
 
     for i in range(CANCEL_MAX_LOOP):
         boxes = driver.find_elements(By.XPATH, "//div[@id='reserveList']//div[contains(@class, 'car-list-box')]")
@@ -509,7 +519,26 @@ def cancel_all_reservations(driver):
             print(f"   [OK] {count}件目を取消しました。")
         except Exception as e:
             take_screenshot(driver, "ERROR_CancelFailed")
-            raise Exception(f"取消処理中にエラーが発生しました（{count}件処理済み）") from e
+            # ★TMAが一時的にエラー画面（502 Bad Gateway等）を返した場合は、少し待って
+            #   予約履歴を開き直し、残っている予約の続きから再開する（最大 CANCEL_RESUME_MAX 回）。
+            #   予約履歴に残っているものを上から取り消すため、二重取消にはならない。
+            if resumes >= CANCEL_RESUME_MAX:
+                raise Exception(f"取消処理中にエラーが発生しました（{count}件処理済み・再開{resumes}回）") from e
+            resumes += 1
+            reason = str(e).split("\n")[0][:100] or type(e).__name__
+            print(f"   [再開 {resumes}/{CANCEL_RESUME_MAX}] 取消中にエラー（{reason}）。{CANCEL_RESUME_WAIT}秒待って予約履歴を開き直します。（{count}件処理済み）")
+            time.sleep(CANCEL_RESUME_WAIT)
+            try:
+                driver.get(ROUTINE_STATION_URL)
+                if is_on_login_page(driver):
+                    if not password:
+                        raise Exception("ログイン画面へ戻されました（セッション切れ）")
+                    print("   ログイン画面へ戻されていたため再ログインします。")
+                    login_(driver, password)
+                open_reserve_history(driver)
+            except Exception as e2:
+                take_screenshot(driver, "ERROR_CancelResumeFailed")
+                raise Exception(f"取消処理の再開に失敗しました（{count}件処理済み）") from e2
     else:
         print(f"   [警告] ループ上限（{CANCEL_MAX_LOOP}回）に到達したため処理を終了します。（合計 {count} 件取消）")
 
@@ -726,7 +755,7 @@ def main():
             if ng_list:
                 exit_code = 1
         elif target_action == 'cancel_all':
-            cancel_all_reservations(driver)
+            cancel_all_reservations(driver, password)
         else:
             raise Exception(f"未対応のactionです: {target_action}")
 
