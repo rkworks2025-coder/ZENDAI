@@ -443,20 +443,35 @@ def reserve_vehicle(driver, station, plate, reservation_time):
             except TimeoutException:
                 pass
 
-        # 成功判定: エラー時（例: 「予約できない時間帯が含まれています」）は
-        # 送信前と同じ「登録」ボタンが残った確認画面のまま留まる。これまでは
-        # 例外が起きないため無条件に成功と判定していたが、実際には登録されて
-        # いないケースがあったため、送信後も同じボタンが残っているかで判定する。
-        # 予約完了メッセージが表示されていれば成功。表示されている登録ボタンが残っている場合のみ拒否と判定する
-        # （完了画面の裏に非表示の登録ボタンが残るケースがあり、以前はそれを拒否と誤判定していた）
-        still_on_form = [] if is_reservation_completed(driver) else visible_form_buttons(driver, form_btn_xpath)
-        if still_on_form:
-            save_page_source(driver, "ERROR_StillOnReservationForm")
-            take_screenshot(driver, "ERROR_ReservationRejected")
-            err_text = get_form_error_text(driver)
-            raise ReservationRejected(err_text or "TMAのエラー文を取得できませんでした（evidence参照）")
+        # 成功判定（★偽の成功を防ぐため、positiveな「予約完了」確認を必須にする）:
+        #   1) 「予約が完了しました」の完了メッセージが出ていれば成功。
+        #   2) 送信前と同じ「登録」ボタンが残っていれば、TMAに拒否された（例: 予約できない時間帯）。
+        #   3) 完了メッセージも出ず・登録ボタンも無い場合は、画面は切り替わったが予約完了を
+        #      確認できていない。以前はこれを無条件に成功としていたため、実際には予約されて
+        #      いないのに「予約済」と表示される偽の成功が起きた（例: 多摩503ワ2794）。
+        #      ここは成功にせず「要確認(ReservationUnknown)」とし、二重予約防止のため再試行しない。
+        # 画面は切り替わったが完了メッセージがまだ見えない場合に備え、少しだけ完了を待つ（取りこぼし防止）
+        if not is_reservation_completed(driver) and not visible_form_buttons(driver, form_btn_xpath):
+            try:
+                WebDriverWait(driver, 10).until(lambda d: is_reservation_completed(d))
+            except TimeoutException:
+                pass
 
-        print("   [OK] 予約処理が完了しました。")
+        if is_reservation_completed(driver):
+            print("   [OK] 予約処理が完了しました。")
+        else:
+            still_on_form = visible_form_buttons(driver, form_btn_xpath)
+            if still_on_form:
+                # 登録ボタンが残っている = TMAに拒否された（枠埋まり・予約不可時間帯など）
+                save_page_source(driver, "ERROR_StillOnReservationForm")
+                take_screenshot(driver, "ERROR_ReservationRejected")
+                err_text = get_form_error_text(driver)
+                raise ReservationRejected(err_text or "TMAのエラー文を取得できませんでした（evidence参照）")
+            # 完了メッセージ無し・登録ボタン無し = 成否を確定できない。
+            # ここを成功にすると「未予約なのに予約済」の偽の成功になるため、要確認とする。
+            save_page_source(driver, "ERROR_NoCompletionConfirm")
+            take_screenshot(driver, "ERROR_NoCompletionConfirm")
+            raise ReservationUnknown("送信後、予約完了メッセージを確認できませんでした（偽の成功を防ぐため要確認。TMAに実際に入っているか確認してください）")
 
     except (ReservationRejected, ReservationUnknown):
         raise
