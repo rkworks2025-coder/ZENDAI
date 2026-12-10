@@ -211,7 +211,7 @@
   <div class="modal-overlay" id="cancelModal">
     <div class="modal">
       <h3>本当に全台取消しますか？</h3>
-      <p>TMAに入っている予約をすべて取り消します。GitHub Actions側でボタン操作の自動取消が実行され、元に戻せません。</p>
+      <p>TMAに入っている予約をすべて取り消します。自宅PCでボタン操作の自動取消が実行され、元に戻せません。</p>
       <div class="modal-actions">
         <button class="btn btn-ghost" id="cancelModalNo">やめる</button>
         <button class="btn btn-danger" id="cancelModalYes" style="border-color:var(--coral);">取消を実行</button>
@@ -345,7 +345,7 @@ async function loadSettings(){
 els.cancelAllBtn.addEventListener('click', () => {
   // ★取消対象の担当者を確認モーダルに表示（別担当者の予約を誤って取り消さないため）
   const p = els.modal.querySelector('p');
-  if (p) p.textContent = `担当者：${TANTOUSHA_NAME[tantousha] || tantousha}／ pw_mode：${pwMode || '未選択'}\nTMAに入っている予約をすべて取り消します。GitHub Actions側でボタン操作の自動取消が実行され、元に戻せません。`;
+  if (p) p.textContent = `担当者：${TANTOUSHA_NAME[tantousha] || tantousha}／ pw_mode：${pwMode || '未選択'}\nTMAに入っている予約をすべて取り消します。自宅PCでボタン操作の自動取消が実行され、元に戻せません。`;
   if (p) p.style.whiteSpace = 'pre-line';
   els.modal.classList.add('open');
 });
@@ -361,7 +361,7 @@ els.modalYes.addEventListener('click', async () => {
   setBtnLoading(els.cancelAllBtn, true, '起動中…');
   try{
     await callGas('cancelAll', { pw_mode: pwMode, tantousha: tantousha });
-    addLog('info', '全台取消を起動しました', `担当者: ${TANTOUSHA_NAME[tantousha] || tantousha} / pw_mode: ${pwMode} / GitHub Actions側で実行中です。完了まで数分かかります。`);
+    addLog('info', '全台取消を起動しました', `担当者: ${TANTOUSHA_NAME[tantousha] || tantousha} / pw_mode: ${pwMode} / 自宅PCで実行中です。完了まで数分かかります。`);
   } catch(err){
     addLog('err', '全台取消の起動に失敗しました', err.message);
   } finally {
