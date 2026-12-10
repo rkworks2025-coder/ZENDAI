@@ -29,6 +29,8 @@ LOGIN_CONFIRM_WAIT = 30       # ログイン成功確認の待ち(秒)（旧10�
 STATION_LIST_WAIT = 30        # 巡回ST管理画面の一覧描画待ち(秒)
 SUBMIT_RESULT_WAIT = 60       # 確定ボタン押下後の結果判定待ち(秒)（旧30秒）
 RESERVE_RETRY_WAIT = 3        # 一括予約の再試行前の待機(秒)。試行ごとに倍
+# ★台数が多いSTの描画待ち対策(2026-12-10)
+PLATE_WAIT = 90               # 車両一覧で対象ナンバーが表示されるまでの待ち上限(秒)（旧30秒）。表示され次第すぐ次へ進む
 
 TMA_ID = os.environ.get("TMA_ID", "")
 # PWは定期的にmode1/mode2で切り替わるため、実行時にpw_modeで指定する
@@ -304,7 +306,16 @@ def reserve_vehicle(driver, station, plate, reservation_time):
     # 画面表示は「多摩 503 ワ 1661」のようにスペース区切りのため、
     # DOM側のテキストからスペース（半角・全角）を除去してから比較する
     plate_xpath = f"//*[contains(translate(text(), ' 　', ''), {xpath_literal(plate)})]"
-    WebDriverWait(driver, 30).until(EC.presence_of_element_located((By.XPATH, plate_xpath)))
+    # ★台数が多いSTは描画に30秒以上かかり、毎回同じ30秒で打ち切られてリトライでも失敗していたため上限を延長。
+    #   見つからなかった時は原因を確定できるよう、画面のスクショとHTMLを残す
+    try:
+        WebDriverWait(driver, PLATE_WAIT).until(EC.presence_of_element_located((By.XPATH, plate_xpath)))
+    except TimeoutException:
+        if is_on_login_page(driver):
+            raise Exception("ログイン画面へ戻されました（セッション切れ）")
+        take_screenshot(driver, "ERROR_PlateNotFound")
+        save_page_source(driver, "ERROR_PlateNotFound")
+        raise Exception(f"車両一覧に対象ナンバー '{plate}' が{PLATE_WAIT}秒以内に表示されませんでした")
     print("   [STEP 2-c] 対象車両ナンバーを検出しました。")
 
     # 対象車両を囲む「car-list-box」（1台分の情報だけを含む最小単位）を直接特定する。
