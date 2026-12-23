@@ -132,6 +132,70 @@ class ReservationUnknown(Exception):
     """送信後に結果を判定できなかった（予約が入った可能性あり）。二重予約防止のためリトライしない。"""
     pass
 
+# ==========================================================
+# ★「さらに読み込む」対応（2026-12-23 TMA改修）
+# TMAの車両一覧は最初の10台しか予約表が表示されず、11台目以降は画面下部の
+# 「さらに読み込む」を押すごとに10台ずつ追加表示される。
+# is_ready(d) が結果を返すまで待ち、ボタンが出ていれば押して続きを表示させる。
+# ボタンが出ないステーション（10台以下）では、従来どおり待つだけ。
+# ※車両の枠（car-list-box）は最初から全台分あり、予約表だけが後から入る。
+#   全台表示した後もボタンは消えないため、終わりの判定にボタンの有無は使わない。
+# ==========================================================
+LOAD_MORE_STEP = 10   # 1回の押下で追加表示される台数（TMAの仕様）
+LOAD_MORE_STALL = 15  # 表示台数がこの秒数増えなければ、ボタンを押す（押し直す）
+
+def find_load_more_button(d):
+    """押せる状態の「さらに読み込む」を返す（無い・読み込み中はNone）"""
+    return d.execute_script("""
+        function shown(e){ return e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden'; }
+        if (Array.from(document.querySelectorAll('.loading-view')).some(shown)) return null;
+        var hit = Array.from(document.querySelectorAll('a,button,input,span,div,p')).filter(function(e){
+            var t = (e.tagName === 'INPUT' ? e.value : e.textContent) || '';
+            return t.replace(/\\s/g, '') === 'さらに読み込む' && shown(e) && !e.disabled;
+        });
+        return hit.length ? hit[hit.length - 1] : null;
+    """)
+
+def count_loaded_vehicles(d):
+    """予約表のデータまで表示された車両の台数"""
+    return d.execute_script("""
+        return Array.from(document.querySelectorAll('.car-list-box')).filter(function(b){
+            return b.querySelector('td.vacant,td.full,td.impossible,td.others,td.myself');
+        }).length;
+    """)
+
+def wait_with_load_more(d, is_ready, timeout):
+    """is_ready(d)が結果を返すまで「さらに読み込む」を押しながら待つ。
+    timeoutは追加表示が進むたびに数え直す。時間切れはTimeoutExceptionを送出"""
+    clicks = 0
+    loaded = count_loaded_vehicles(d)
+    changed_at = time.monotonic()
+    deadline = changed_at + timeout
+    while True:
+        result = is_ready(d)
+        if result:
+            return result
+        now = time.monotonic()
+        current = count_loaded_vehicles(d)
+        if current != loaded:
+            loaded = current
+            changed_at = now
+            if clicks:
+                deadline = now + timeout
+        if now > deadline:
+            raise TimeoutException(f"{timeout}秒以内に表示が揃いませんでした")
+        if loaded >= LOAD_MORE_STEP * (clicks + 1) or now - changed_at >= LOAD_MORE_STALL:
+            button = find_load_more_button(d)
+            if button is not None:
+                clicks += 1
+                print(f"   [さらに読み込む] {clicks}回目を押下（表示済み{loaded}台）")
+                try:
+                    d.execute_script("arguments[0].click();", button)
+                except StaleElementReferenceException:
+                    pass  # 押す直前に画面が描き直された場合。次の周回で探し直す
+                changed_at = time.monotonic()
+        time.sleep(0.5)
+
 def safe_click(driver, el):
     """通常クリック。別要素に遮られた場合のみJavaScriptで直接クリックし直す。"""
     try:
@@ -312,7 +376,18 @@ def reserve_vehicle(driver, station, plate, reservation_time):
     # ★台数が多いSTは描画に30秒以上かかり、毎回同じ30秒で打ち切られてリトライでも失敗していたため上限を延長。
     #   見つからなかった時は原因を確定できるよう、画面のスクショとHTMLを残す
     try:
-        WebDriverWait(driver, PLATE_WAIT).until(EC.presence_of_element_located((By.XPATH, plate_xpath)))
+        # ★11台以上のSTは「さらに読み込む」を押し、対象車両の予約ボタンが画面に出るまで待つ
+        def plate_ready(d):
+            if not d.find_elements(By.XPATH, plate_xpath):
+                return False
+            if len(d.find_elements(By.CLASS_NAME, "car-list-box")) <= LOAD_MORE_STEP:
+                return True
+            btns = d.find_elements(By.XPATH, f"({plate_xpath}/ancestor::div[contains(@class, 'car-list-box')])[1]//span[contains(@class, 'link-btn')]/a[contains(., '予約')] | ({plate_xpath}/ancestor::div[contains(@class, 'car-list-box')])[1]//button[contains(., '予約')]")
+            try:
+                return bool(btns) and btns[0].is_displayed()
+            except StaleElementReferenceException:
+                return False
+        wait_with_load_more(driver, plate_ready, PLATE_WAIT)
     except TimeoutException:
         if is_on_login_page(driver):
             raise Exception("ログイン画面へ戻されました（セッション切れ）")
