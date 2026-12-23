@@ -228,6 +228,14 @@ def is_reservation_completed(driver):
         pass
     return False
 
+def get_confirm_popup_text(driver):
+    """確認ポップアップに書かれている文を取得する（取れなければ「取得できず」）"""
+    try:
+        txt = driver.find_element(By.ID, "confirmPopupMessageContents").get_attribute("textContent")
+        return " ".join((txt or "").split())[:200] or "取得できず"
+    except Exception:
+        return "取得できず"
+
 def visible_form_buttons(driver, xpath):
     """画面に表示されている予約フォームの「登録」ボタンだけを返す（非表示で残っているものは除外）"""
     result = []
@@ -499,7 +507,16 @@ def reserve_vehicle(driver, station, plate, reservation_time):
             take_screenshot(driver, "ERROR_NoResponseAfterSubmit")
             raise ReservationUnknown(f"送信後{SUBMIT_RESULT_WAIT}秒以内に画面が変化せず、予約の成否を判定できませんでした")
 
+        # ポップアップを先に閉じると予約履歴画面へ移り、「予約が完了しました」を読めなくなる
+        # （予約は入っているのに「要確認」になる）。閉じる前に完了メッセージが出るのを待つ
         if state == "popup":
+            try:
+                WebDriverWait(driver, 10).until(is_reservation_completed)
+            except TimeoutException:
+                pass
+
+        if state == "popup" and not is_reservation_completed(driver):
+            print(f"   [記録] 完了メッセージの無いポップアップの文: {get_confirm_popup_text(driver)}")
             print("   確認ポップアップ検知 -> 「OK/完了」をクリック")
             pop_btn = driver.find_element(By.ID, "posupMessageConfirmOk")
             driver.execute_script("arguments[0].click();", pop_btn)
